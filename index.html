@@ -5446,8 +5446,9 @@
     // مدة صلاحية الجلسة بعد توقف التطبيق بشكل مفاجئ أو حذفه.
     // إذا لم يصل أي نبض من الجهاز خلال هذه المدة، تعتبر الجلسة القديمة منتهية
     // ويسمح لجهاز جديد بتسجيل الدخول تلقائياً.
-    const EXCLUSIVE_SESSION_TIMEOUT = 3 * 60 * 1000; // 3 دقائق
-    const EXCLUSIVE_SESSION_HEARTBEAT = 45 * 1000;   // كل 45 ثانية
+    // مهلة أوسع قليلاً لتناسب تقييد عمل المتصفح في الخلفية على الهواتف.
+    const EXCLUSIVE_SESSION_TIMEOUT = 6 * 60 * 1000; // 6 دقائق
+    const EXCLUSIVE_SESSION_HEARTBEAT = 2 * 60 * 1000; // كل دقيقتين
 
     // ============================================================
     // جلسة حصرية للحسابات غير المدير الرئيسي
@@ -5519,17 +5520,9 @@
 
       const sendHeartbeat = async () => {
         try {
-          const ref = db.collection(collectionName).doc(username);
-          await db.runTransaction(async (tx) => {
-            const snap = await tx.get(ref);
-            if (!snap.exists) return;
-            const data = snap.data() || {};
-            if (String(data.sessionToken || '') !== sessionToken ||
-                String(data.sessionDeviceId || '') !== String(deviceId)) {
-              return;
-            }
-            tx.update(ref, { sessionLastSeen: Date.now() });
-          });
+          // قواعد Firestore تسمح للمستخدم بتحديث sessionLastSeen فقط ضمن حقول الجلسة.
+          // لا حاجة لقراءة المستند داخل Transaction في كل نبضة؛ update يقلل قراءات Firestore إلى صفر.
+          await db.collection(collectionName).doc(username).update({ sessionLastSeen: Date.now() });
         } catch (err) {
           // انقطاع الإنترنت المؤقت لا يلغي الجلسة؛ سيستأنف النبض تلقائياً عند عودة الاتصال.
           console.warn('تعذر تحديث نبضة الجلسة مؤقتاً:', err);
@@ -7160,6 +7153,12 @@
             break;
           } catch (e) {
             try { await auth.signOut(); } catch (_) {}
+            // لا نتعامل مع أخطاء Firestore على أنها بيانات دخول خاطئة.
+            // إذا نجح Firebase Authentication ثم فشلت قراءة الملف الشخصي، نوقف المحاولات
+            // فوراً حتى لا ننفذ محاولات إضافية ونُخفي سبب نفاد الحصة أو رفض الصلاحية.
+            if (firebaseUser && e && e.code && !String(e.code).startsWith('auth/')) {
+              throw e;
+            }
           }
         }
 
@@ -7217,7 +7216,7 @@
           sessionData.sessionToken = delegateSessionToken;
           loggedDelegate=sessionData; loggedCustomer=null; isAdmin=false;
           localStorage.setItem('loggedDelegate',JSON.stringify(loggedDelegate)); localStorage.removeItem('loggedCustomer'); localStorage.setItem('isAdmin','false');
-          finishLoginProcess(); startDelegateForceLogoutMonitor();
+          finishLoginProcess();
         } else if (signedInRole === 'customer') {
           const custDoc = await db.collection('customers').doc(u).get();
           if (!custDoc.exists) { await auth.signOut(); alert('تعذر العثور على حساب الزبون.'); return; }
@@ -7239,8 +7238,14 @@
       } catch (authLegacyErr) {
         console.error('Firebase Authentication login error for legacy account:', authLegacyErr);
         try { await auth.signOut(); } catch (_) {}
-        const detail = (authLegacyErr && (authLegacyErr.code || authLegacyErr.message)) ? ('\nالتفاصيل: ' + (authLegacyErr.code || authLegacyErr.message)) : '';
-        alert('تعذر تسجيل الدخول. تحقق من اسم المستخدم وكلمة المرور ثم حاول مرة أخرى.' + detail);
+        let detail = (authLegacyErr && (authLegacyErr.code || authLegacyErr.message)) ? String(authLegacyErr.code || authLegacyErr.message) : '';
+        let message = 'تعذر تسجيل الدخول. تحقق من بيانات الحساب ثم حاول مرة أخرى.';
+        if (detail === 'resource-exhausted' || detail.includes('resource-exhausted')) {
+          message = 'تعذر تسجيل الدخول حالياً لأن مشروع Firebase تجاوز حصة عمليات القراءة المتاحة. انتظر تجدد الحصة أو راجع خطة الاستخدام في Firebase.';
+        } else if (detail === 'permission-denied' || detail.includes('permission-denied')) {
+          message = 'تم رفض الوصول إلى بيانات الحساب من قواعد Firestore. تحقق من صلاحيات الحساب وقواعد قاعدة البيانات.';
+        }
+        alert(message + (detail ? ('\nالتفاصيل: ' + detail) : ''));
         return;
       }
 
@@ -7299,7 +7304,6 @@
             localStorage.removeItem('loggedCustomer');
             localStorage.setItem('isAdmin', 'false');
             finishLoginProcess();
-            startDelegateForceLogoutMonitor();
             return;
           }
         }
