@@ -6535,6 +6535,10 @@
     let delegateCart = JSON.parse(localStorage.getItem('mustaqbal_delegate_cart')) || [];
 
     let invoices = JSON.parse(localStorage.getItem('mustaqbal_invoices')) || [];
+    // عرض الفواتير على دفعات لتجنب إنشاء مئات العناصر دفعة واحدة داخل النافذة.
+    // لا يؤثر هذا الحد على البيانات المحفوظة أو البحث أو عمليات الفواتير.
+    let invoicesVisibleLimit = 50;
+    let invoicesLastSearchValue = null;
     let notifications = [];
     let notificationFilter = 'all';
     let whatsappSettings = JSON.parse(localStorage.getItem('mustaqbal_whatsapp_settings') || '{"link":"","message":"","enabled":true}');
@@ -11384,8 +11388,14 @@
       const canSearchInvoices = !!(loggedDelegate || isAdmin || loggedAdmin);
       if (searchWrap) searchWrap.classList.toggle('hidden', !canSearchInvoices);
 
+      const currentSearchValue = canSearchInvoices ? String(searchInput?.value || '').trim() : '';
+      if (invoicesLastSearchValue !== currentSearchValue) {
+        invoicesVisibleLimit = 50;
+        invoicesLastSearchValue = currentSearchValue;
+      }
+
       if (canSearchInvoices) {
-        const query = String(searchInput?.value || '').trim();
+        const query = currentSearchValue;
         if (query) {
           const normalizeSearchText = value => String(value ?? '')
             .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -11414,7 +11424,16 @@
         return;
       }
 
-      visibleInvoices.forEach(inv => {
+      // ترتيب الأحدث أولاً قبل تطبيق دفعة العرض، مع إبقاء مجموعة البحث كاملة.
+      visibleInvoices.sort((a, b) =>
+        getInvoiceCreatedTime(b) - getInvoiceCreatedTime(a) ||
+        String(b.id).localeCompare(String(a.id))
+      );
+
+      const totalMatchingInvoices = visibleInvoices.length;
+      const invoicesToRender = visibleInvoices.slice(0, invoicesVisibleLimit);
+
+      invoicesToRender.forEach(inv => {
         const div = document.createElement('div');
         const adminKey = getCurrentAdminReadKey();
         const readIds = getReadInvoiceIds();
@@ -11437,6 +11456,27 @@
           </div>`;
         listContainer.appendChild(div);
       });
+
+      if (totalMatchingInvoices > invoicesToRender.length) {
+        const remaining = totalMatchingInvoices - invoicesToRender.length;
+        const moreButton = document.createElement('button');
+        moreButton.type = 'button';
+        moreButton.className = 'btn';
+        moreButton.style.cssText = 'display:block;width:100%;margin:8px 0 14px;padding:11px;font-size:.85rem;background:var(--primary);color:#fff;';
+        moreButton.textContent = `عرض 50 فاتورة إضافية (المتبقي ${remaining})`;
+        moreButton.onclick = showMoreInvoices;
+        listContainer.appendChild(moreButton);
+      } else if (totalMatchingInvoices > 50) {
+        const countNote = document.createElement('div');
+        countNote.style.cssText = 'text-align:center;padding:8px;color:var(--text-muted);font-size:.75rem;';
+        countNote.textContent = `تم عرض جميع الفواتير المطابقة (${totalMatchingInvoices})`;
+        listContainer.appendChild(countNote);
+      }
+    }
+
+    function showMoreInvoices() {
+      invoicesVisibleLimit += 50;
+      renderInvoicesList();
     }
 
     async function openArchivedInvoicesModal() {
